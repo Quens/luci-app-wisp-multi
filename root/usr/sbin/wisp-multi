@@ -236,12 +236,25 @@ while :; do
 	[ "$ONCE" = 1 ] && break
 	[ "$MAXCYCLES" -gt 0 ] && [ "$CYCLES" -ge "$MAXCYCLES" ] && break
 
-	# 可被 poke 打断的 sleep
+	# 可被 poke 打断的 sleep；期间每 15 秒探一次链路，上游掉线立刻重新评估
 	[ -n "$L_SSID" ] && IV=$W_INTERVAL || IV=$W_RETRY
 	i=0
+	j=0
 	while [ "$i" -lt "$IV" ]; do
 		[ -f "$WISP_POKE" ] && { rm -f "$WISP_POKE"; break; }
 		sleep 1
 		i=$(( i + 1 ))
+		j=$(( j + 1 ))
+		if [ "$j" -ge 15 ]; then
+			j=0
+			if [ -n "$L_SSID" ]; then
+				WAS="$L_SSID"
+				wisp_read_link "$STA"
+				if [ -z "$L_SSID" ]; then
+					wisp_log "上游 $WAS 链路断开，立即重新评估"
+					break
+				fi
+			fi
+		fi
 	done
 done
