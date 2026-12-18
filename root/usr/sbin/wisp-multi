@@ -183,6 +183,21 @@ while :; do
 		C_SINCE=''; C_SINCE_BSSID=''
 	fi
 
+	# 上一轮切换是否成功
+	if [ -f "$WISP_PENDING" ]; then
+		P_SID=$(cut -f1 "$WISP_PENDING" 2>/dev/null)
+		P_TS=$(cut -f2 "$WISP_PENDING" 2>/dev/null)
+		P_SSID=$(cut -f3 "$WISP_PENDING" 2>/dev/null)
+		if [ -n "$L_SSID" ] && [ "$L_SSID" = "$P_SSID" ]; then
+			wisp_clear_fail "$P_SID"
+			rm -f "$WISP_PENDING"
+		elif [ $(( $(date +%s) - ${P_TS:-0} )) -ge "$W_FAILT" ]; then
+			wisp_mark_fail "$P_SID"
+			wisp_log "切换 $P_SSID 失败（${W_FAILT}s 内未连上），冷却 ${W_COOL}s"
+			rm -f "$WISP_PENDING"
+		fi
+	fi
+
 	# 扫描 + 建候选
 	BAND=$(wisp_radio_band "$W_RADIO")
 	if [ -n "$W_SCANFILE" ] && [ -f "$W_SCANFILE" ]; then
@@ -217,7 +232,18 @@ while :; do
 			CH=''
 			[ -s "$WISP_CAND" ] && [ "$(wisp_cand_field "$(head -n1 "$WISP_CAND")" 3)" = "$D_NAME" ] && \
 				CH=$(wisp_cand_field "$(head -n1 "$WISP_CAND")" 4)
+			# 上一个切换目标还没连上就又要切走 → 判它失败，冷却后再试
+			if [ -f "$WISP_PENDING" ]; then
+				O_SID=$(cut -f1 "$WISP_PENDING" 2>/dev/null)
+				O_SSID=$(cut -f3 "$WISP_PENDING" 2>/dev/null)
+				if [ -n "$O_SID" ] && [ "$O_SSID" != "$L_SSID" ]; then
+					wisp_mark_fail "$O_SID"
+					wisp_log "切换 $O_SSID 未成功，冷却 ${W_COOL}s 后重试"
+				fi
+			fi
 			wisp_apply "$D_NAME" "$CH"
+			printf '%s\t%s\t%s\n' "$D_NAME" "$(date +%s)" \
+				"$(uci -q get "$WISP_CFG.$D_NAME.ssid" 2>/dev/null)" >"$WISP_PENDING"
 			C_LAST_SWITCH=$(date +%s); C_LOST_SINCE=''
 			wisp_read_link "$STA"
 			;;

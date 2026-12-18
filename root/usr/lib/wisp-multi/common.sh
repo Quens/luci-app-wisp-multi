@@ -10,6 +10,8 @@ WISP_CMD=$WISP_RUN/wisp-multi.cmd
 WISP_LOG=${WISP_LOG:-/var/log/wisp-multi.log}
 WISP_SCAN=$WISP_RUN/wisp-multi.scan
 WISP_CAND=$WISP_RUN/wisp-multi.cand
+WISP_FAIL=$WISP_RUN/wisp-multi.fail
+WISP_PENDING=$WISP_RUN/wisp-multi.pending
 
 TAB=$(printf '\t')
 
@@ -63,6 +65,8 @@ wisp_load() {
 	W_WAN=$(wisp_get wan_iface 'wan')
 	W_DRY=$(wisp_get dry_run 0)
 	W_RELOADALL=$(wisp_get reload_all 1)
+	W_FAILT=$(wisp_num "$(wisp_get fail_timeout 45)" 45)
+	W_COOL=$(wisp_num "$(wisp_get fail_cooldown 180)" 180)
 	W_SCANFILE=$(wisp_get scan_file '')
 
 	[ -n "$W_SECTION" ] || W_SECTION=$(wisp_find_sta_section)
@@ -194,6 +198,7 @@ wisp_build_candidates() {
 	[ -s "$f" ] || return 0
 	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^=]*\)=uplink$/\1/p"); do
 		[ "$(uci -q get "$WISP_CFG.$s.enabled" 2>/dev/null)" = "0" ] && continue
+		wisp_is_cooling "$s" && continue
 		ssid=$(uci -q get "$WISP_CFG.$s.ssid" 2>/dev/null)
 		[ -n "$ssid" ] || continue
 		prio=$(wisp_weight "$(uci -q get "$WISP_CFG.$s.priority" 2>/dev/null)")
@@ -256,6 +261,38 @@ wisp_cand_field() {	# wisp_cand_field <行> <列>
 #   3) 未连接 -> 连最优；已连最优 -> 保持
 #   4) 当前不可用（掉线/信号过低）-> 连最优
 #   5) 最优权重高于当前 -> 切过去；同权重 -> 保持（不因信号抖动来回切）
+# ---- 关联失败冷却 ----------------------------------------------------------
+# 切换后 fail_timeout 秒内没连上目标，就把该接入点冷却 fail_cooldown 秒，
+# 避免“SSID 还在广播但连不上”时反复死磕同一个高权重 AP。
+
+wisp_mark_fail() {	# wisp_mark_fail <section>
+	local sid=$1 tmp="$WISP_FAIL.n"
+	if [ -f "$WISP_FAIL" ]; then
+		awk -F'	' -v s="$sid" '$1 != s' "$WISP_FAIL" >"$tmp" 2>/dev/null
+	else
+		: >"$tmp"
+	fi
+	printf '%s\t%s\n' "$sid" "$(date +%s)" >>"$tmp"
+	mv "$tmp" "$WISP_FAIL"
+}
+
+wisp_clear_fail() {	# wisp_clear_fail <section>
+	local sid=$1 tmp="$WISP_FAIL.n"
+	[ -f "$WISP_FAIL" ] || return 0
+	awk -F'	' -v s="$sid" '$1 != s' "$WISP_FAIL" >"$tmp" 2>/dev/null && mv "$tmp" "$WISP_FAIL"
+	return 0
+}
+
+wisp_is_cooling() {	# 冷却中返回 0
+	local sid=$1 ts now
+	[ -f "$WISP_FAIL" ] || return 1
+	now=$(date +%s)
+	ts=$(awk -F'\t' -v s="$sid" '$1 == s { t = $2 } END { print t + 0 }' "$WISP_FAIL" 2>/dev/null)
+	[ "${ts:-0}" -gt 0 ] || return 1
+	[ $(( now - ts )) -lt "${W_COOL:-180}" ] && return 0
+	return 1
+}
+
 wisp_decide() {
 	local best cur_name cur_prio
 	D_ACTION=none; D_NAME=''; D_REASON=''; D_PRIO=0; D_SIG=0

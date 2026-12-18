@@ -174,7 +174,8 @@ cmd_setprofile() {
 		uci -q delete "$WISP_CFG.$sid.bssid"
 	fi
 
-	uci -q commit "$WISP_CFG" || { echo '{"ok":false,"error":"提交失败"}'; return 1; }
+	uci -q commit "$WISP_CFG" || { logger -t wisp-multi "setprofile 提交失败 sid=$sid"; echo '{"ok":false,"error":"提交失败"}'; return 1; }
+	logger -t wisp-multi "setprofile 已保存 sid=$sid ssid=$ssid enc=$enc band=$band prio=$prio bssid=$bssid en=$en"
 	printf '{"ok":true,"name":"%s","priority":%s}\n' "$(wisp_esc2 "$sid")" "$prio"
 }
 
@@ -185,7 +186,8 @@ cmd_setweight() {
 		echo '{"ok":false,"error":"接入点不存在"}'; return 1; }
 	w=$(wisp_weight "$2")
 	uci -q set "$WISP_CFG.$sid.priority=$w" || { echo '{"ok":false,"error":"写入失败"}'; return 1; }
-	uci -q commit "$WISP_CFG" || { echo '{"ok":false,"error":"提交失败"}'; return 1; }
+	uci -q commit "$WISP_CFG" || { logger -t wisp-multi "setweight 提交失败 sid=$sid"; echo '{"ok":false,"error":"提交失败"}'; return 1; }
+	logger -t wisp-multi "setweight 已保存 sid=$sid prio=$w"
 	printf '{"ok":true,"name":"%s","priority":%s}\n' "$(wisp_esc2 "$sid")" "$w"
 }
 
