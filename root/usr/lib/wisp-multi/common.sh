@@ -417,15 +417,19 @@ wisp_apply() {	# wisp_apply <profile> <信道>
 		uci set "wireless.$W_RADIO.channel=$ch"
 	fi
 
-	# 值没变就不落盘：uci 对相同值不产生 change，这里据此跳过 commit，省 flash 写入
-	if [ -n "$(uci changes wireless 2>/dev/null)" ]; then
-		uci commit wireless
+	# 值没变就不落盘也不重启无线：uci 对相同值不产生 change
+	if [ -z "$(uci changes wireless 2>/dev/null)" ]; then
+		wisp_log "无线配置未变化，跳过重启"
+		return 0
 	fi
+	uci commit wireless
 
 	if [ "$W_RELOADALL" = "1" ]; then
 		wifi reload
 	else
+		# 只重启目标 radio：另一个频段的 AP 不受影响，hostapd/wpad 只重建一份，内存峰值减半
 		wifi down "$W_RADIO"
+		sleep 1
 		wifi up "$W_RADIO"
 	fi
 

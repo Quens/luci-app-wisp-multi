@@ -16,7 +16,7 @@ config globals 'globals'
 	option follow_channel '1'
 	option wan_priority '0'
 	option wan_iface 'wan'
-	option reload_all '1'
+	option reload_all '0'
 	option dry_run '0'
 
 # 接入点示例（改成自己的 SSID / 密码即可，或用页面里的「搜索 WiFi」添加）
