@@ -152,6 +152,7 @@ wisp_scan() {
 		json_get_var sig signal 2>/dev/null
 		json_get_var ch channel 2>/dev/null
 		json_get_var freq frequency 2>/dev/null
+		[ -n "$freq" ] || json_get_var freq mhz 2>/dev/null
 		if json_select encryption 2>/dev/null; then
 			json_get_var sec enabled 2>/dev/null
 			json_select .. 2>/dev/null
@@ -161,7 +162,7 @@ wisp_scan() {
 		json_select .. 2>/dev/null
 		[ -n "$ssid" ] || continue
 		[ -n "$freq" ] || freq=0
-		[ "$sec" = "true" ] || sec=false
+		case "$sec" in true|1) sec=true ;; *) sec=false ;; esac
 		printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$sig" "$ch" "$freq" "$bssid" "$ssid" "$sec"
 	done
 }
@@ -172,7 +173,7 @@ wisp_build_candidates() {
 	local f=$1 band=$2 s ssid prio bnd lock best
 	: >"$WISP_CAND"
 	[ -s "$f" ] || return 0
-	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^.[]*\)=uplink$/\1/p"); do
+	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^=]*\)=uplink$/\1/p"); do
 		[ "$(uci -q get "$WISP_CFG.$s.enabled" 2>/dev/null)" = "0" ] && continue
 		ssid=$(uci -q get "$WISP_CFG.$s.ssid" 2>/dev/null)
 		[ -n "$ssid" ] || continue
@@ -181,10 +182,16 @@ wisp_build_candidates() {
 		[ -n "$bnd" ] || bnd=auto
 		lock=$(uci -q get "$WISP_CFG.$s.bssid" 2>/dev/null)
 		best=$(awk -F'\t' -v ssid="$ssid" -v lock="$lock" -v band="$band" -v bnd="$bnd" '
-			function bandof(f) { return (f < 2500) ? "2g" : ((f < 5925) ? "5g" : "6g") }
+			function bandof(f, c) {
+				if (f >= 1000) return (f < 2500) ? "2g" : ((f < 5925) ? "5g" : "6g")
+				if (c >= 1 && c <= 14) return "2g"
+				if (c >= 32 && c <= 196) return "5g"
+				if (c >= 1 && c <= 233) return "6g"
+				return ""
+			}
 			BEGIN { best = -1000 }
 			{
-				b = bandof($3 + 0)
+				b = bandof($3 + 0, $2 + 0)
 				if ($5 != ssid) next
 				if (band != "" && b != band) next
 				if (bnd != "auto" && bnd != b) next
@@ -201,9 +208,22 @@ wisp_build_candidates() {
 			"$(printf '%s' "$best" | cut -f4)" "$(printf '%s' "$best" | cut -f5)" \
 			>>"$WISP_CAND"
 	done
-	# 排序：优先级高的在前，同优先级信号强的在前
+	# 排序：权重高的在前，同权重信号强的在前
+	# 不用 sort：busybox sort 不支持 -k1,1nr 这类 key 修饰符组合，候选数很少，awk 冒泡足够
 	if [ -s "$WISP_CAND" ]; then
-		sort -t "$TAB" -k1,1nr -k2,2nr "$WISP_CAND" -o "$WISP_CAND" 2>/dev/null
+		awk -F'\t' '
+			{ p[NR] = $1 + 0; g[NR] = $2 + 0; line[NR] = $0 }
+			END {
+				for (i = 1; i <= NR; i++)
+					for (j = i + 1; j <= NR; j++)
+						if (p[j] > p[i] || (p[j] == p[i] && g[j] > g[i])) {
+							t = p[i]; p[i] = p[j]; p[j] = t
+							t = g[i]; g[i] = g[j]; g[j] = t
+							t = line[i]; line[i] = line[j]; line[j] = t
+						}
+				for (i = 1; i <= NR; i++) print line[i]
+			}
+		' "$WISP_CAND" >"$WISP_CAND.s" 2>/dev/null && mv "$WISP_CAND.s" "$WISP_CAND"
 	fi
 }
 
@@ -226,7 +246,7 @@ wisp_decide() {
 	# 当前连的是哪个 profile（按 SSID 匹配）
 	cur_name=''; cur_prio=''
 	if [ -n "$L_SSID" ]; then
-		for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^.[]*\)=uplink$/\1/p"); do
+		for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^=]*\)=uplink$/\1/p"); do
 			[ "$(uci -q get "$WISP_CFG.$s.ssid" 2>/dev/null)" = "$L_SSID" ] && { cur_name=$s; break; }
 		done
 		[ -n "$cur_name" ] && cur_prio=$(wisp_weight "$(uci -q get "$WISP_CFG.$cur_name.priority" 2>/dev/null)")

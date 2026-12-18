@@ -44,6 +44,13 @@ var STATE_TEXT = {
 	init: [ _('启动中'), 'notice' ]
 };
 
+function bandText(b) {
+	if (b == '5g') return '5 GHz';
+	if (b == '6g') return '6 GHz';
+	if (b == '2g') return '2.4 GHz';
+	return _('未知');
+}
+
 function num(v, d) {
 	var n = parseInt(v, 10);
 	return isNaN(n) ? d : n;
@@ -635,6 +642,7 @@ return view.extend({
 		else
 			uci.unset(CFG, sid, 'bssid');
 
+		ui.hideModal();
 		return this.applyConfig(_('接入点 %s 已保存').format(ssid));
 	},
 
@@ -655,6 +663,7 @@ return view.extend({
 
 	doDelete: function(p) {
 		uci.remove(CFG, p.name);
+		ui.hideModal();
 		return this.applyConfig(_('已删除 %s').format(p.ssid || p.name));
 	},
 
@@ -708,8 +717,7 @@ return view.extend({
 			var rows = list.map(function(r) {
 				return E('tr', { 'class': 'tr' }, [
 					E('td', { 'class': 'td' }, E('strong', {}, r.ssid)),
-					E('td', { 'class': 'td' }, r.band == '5g' ? '5 GHz' :
-						(r.band == '6g' ? '6 GHz' : '2.4 GHz')),
+					E('td', { 'class': 'td' }, bandText(r.band)),
 					E('td', { 'class': 'td' }, r.channel || '—'),
 					E('td', { 'class': 'td' }, bar(r.signal)),
 					E('td', { 'class': 'td' }, r.secure ? _('加密') : _('开放')),
@@ -720,7 +728,10 @@ return view.extend({
 				]);
 			});
 
-			dom.content(self.scanBox, E('table', { 'class': 'table' }, [
+			dom.content(self.scanBox, E('div', {}, [
+				E('p', { 'class': 'cbi-value-description' },
+					_('只扫描当前上联射频所在的频段（上联在 5G 就看不到 2.4G 的接入点）。')),
+				E('table', { 'class': 'table' }, [
 				E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, _('SSID')),
 					E('th', { 'class': 'th' }, _('频段')),
@@ -729,7 +740,8 @@ return view.extend({
 					E('th', { 'class': 'th' }, _('安全')),
 					E('th', { 'class': 'th' }, _('操作'))
 				])
-			].concat(rows)));
+			].concat(rows))
+			]));
 		}).catch(function(err) {
 			dom.content(self.scanBox, E('em', {}, _('扫描失败：%s').format(err.message || err)));
 		});

@@ -12,8 +12,21 @@
 
 wisp_esc2() { wisp_esc "$1"; }
 
+# 频段判定：优先用 freq，缺 freq 时按信道推（1-14 2.4G，32-196 5G）
+wisp_band_of() {	# <channel> <freq>
+	local ch=$1 f=${2:-0}
+	if [ "$f" -ge 1000 ] 2>/dev/null; then wisp_band_of_freq "$f"; return; fi
+	case "$ch" in
+		''|*[!0-9]*) echo '?'; return ;;
+	esac
+	if [ "$ch" -ge 1 ] && [ "$ch" -le 14 ]; then echo 2g
+	elif [ "$ch" -ge 32 ] && [ "$ch" -le 196 ]; then echo 5g
+	elif [ "$ch" -ge 197 ] && [ "$ch" -le 233 ]; then echo 6g
+	else echo '?'; fi
+}
+
 cmd_scan() {
-	local dev first=1 line sig ch freq bssid ssid
+	local dev first=1 line sig ch freq bssid ssid sec
 	dev=$(wisp_sta_ifname)
 	[ -n "$dev" ] || { echo '{"error":"找不到 STA 无线接口，请先启用 WISP"}'; return 1; }
 
@@ -21,12 +34,12 @@ cmd_scan() {
 		echo '{"error":"扫描失败（接口忙或驱动不支持）"}'; return 1; }
 
 	echo '{"results":['
-	while IFS="$TAB" read -r sig ch freq bssid ssid; do
+	while IFS="$TAB" read -r sig ch freq bssid ssid sec; do
 		[ -n "$ssid" ] || continue
 		[ $first = 1 ] && first=0 || echo ','
 		printf '{"ssid":"%s","bssid":"%s","signal":%s,"channel":"%s","band":"%s"}' \
 			"$(wisp_esc2 "$ssid")" "$(wisp_esc2 "$bssid")" "${sig:-0}" \
-			"$(wisp_esc2 "$ch")" "$(wisp_band_of_freq "${freq:-0}")"
+			"$(wisp_esc2 "$ch")" "$(wisp_band_of "$ch" "${freq:-0}")"
 	done <"$WISP_RUN/wisp-multi.scan.tsv"
 	echo ']}'
 }
@@ -39,7 +52,7 @@ cmd_status() {
 cmd_profiles() {
 	local s first=1 ssid enc key prio band lock en
 	echo '{"profiles":['
-	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^.[]*\)=uplink$/\1/p"); do
+	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^=]*\)=uplink$/\1/p"); do
 		ssid=$(uci -q get "$WISP_CFG.$s.ssid" 2>/dev/null)
 		enc=$(uci -q get "$WISP_CFG.$s.encryption" 2>/dev/null)
 		key=$(uci -q get "$WISP_CFG.$s.key" 2>/dev/null)
