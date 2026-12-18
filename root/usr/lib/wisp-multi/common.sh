@@ -417,7 +417,10 @@ wisp_apply() {	# wisp_apply <profile> <信道>
 		uci set "wireless.$W_RADIO.channel=$ch"
 	fi
 
-	uci commit wireless
+	# 值没变就不落盘：uci 对相同值不产生 change，这里据此跳过 commit，省 flash 写入
+	if [ -n "$(uci changes wireless 2>/dev/null)" ]; then
+		uci commit wireless
+	fi
 
 	if [ "$W_RELOADALL" = "1" ]; then
 		wifi reload

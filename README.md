@@ -35,6 +35,22 @@ OpenWrt 25.12（apk 包管理、LuCI 客户端 JS）上的**无线万能中继�
 
 扫描间隔默认 600 秒（10 分钟）。断线状态下用 `retry_interval`（默认 15 秒）快速重试，不会傻等 10 分钟。
 
+## 落盘行为（flash 寿命）
+
+运行期不写 flash，只有真正改动配置时才落盘：
+
+| 文件 | 位置 | 性质 |
+|---|---|---|
+| `wisp-multi.status` / `.cand` / `.scan` / `.pending` / `.fail` | `/var/run/` → `/tmp` | tmpfs，内存 |
+| `wisp-multi.log` | `/var/log/` → `/tmp/log` | tmpfs，内存（重启清空） |
+
+真正的 flash 写入只有两处：
+
+- **切换接入点**：`uci commit wireless`，约 1 KB，一次切换写一次。值没有变化时跳过 commit（用 `uci changes` 判空）。
+- **保存/删除接入点、提权重**：`uci commit wisp-multi`，只在你点确定时发生。
+
+启动、扫描、排序、状态刷新、日志、失败冷却记录都不碰 flash。日志放在内存是刻意取舍：重启丢日志，换 flash 零磨损。
+
 ## 安装
 
 ### 方式一：apk 包（推荐）
