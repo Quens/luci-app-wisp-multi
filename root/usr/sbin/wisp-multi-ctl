@@ -139,6 +139,56 @@ EOF
 	echo ']}'
 }
 
+cmd_setprofile() {
+	local sid=$1 ssid=$2 enc=$3 key=$4 band=$5 prio=$6 bssid=$7 en=$8
+
+	[ -n "$ssid" ] || { echo '{"ok":false,"error":"SSID 不能为空"}'; return 1; }
+	prio=$(wisp_weight "$prio")
+	[ -n "$band" ] || band=auto
+	[ -n "$enc" ] || enc=psk2
+	[ -n "$en" ] || en=1
+
+	if [ -z "$sid" ] || [ "$sid" = "-" ]; then
+		sid=$(uci -q add "$WISP_CFG" uplink 2>/dev/null) || {
+			echo '{"ok":false,"error":"新增接入点失败"}'; return 1; }
+	else
+		[ "$(uci -q get "$WISP_CFG.$sid")" = "uplink" ] || {
+			echo '{"ok":false,"error":"接入点不存在"}'; return 1; }
+	fi
+
+	uci -q set "$WISP_CFG.$sid.ssid=$ssid" || { echo '{"ok":false,"error":"写入 SSID 失败"}'; return 1; }
+	uci -q set "$WISP_CFG.$sid.encryption=$enc"
+	uci -q set "$WISP_CFG.$sid.band=$band"
+	uci -q set "$WISP_CFG.$sid.priority=$prio"
+	uci -q set "$WISP_CFG.$sid.enabled=$en"
+
+	if [ "$enc" = "none" ]; then
+		uci -q delete "$WISP_CFG.$sid.key"
+	else
+		uci -q set "$WISP_CFG.$sid.key=$key"
+	fi
+
+	if [ -n "$bssid" ]; then
+		uci -q set "$WISP_CFG.$sid.bssid=$bssid"
+	else
+		uci -q delete "$WISP_CFG.$sid.bssid"
+	fi
+
+	uci -q commit "$WISP_CFG" || { echo '{"ok":false,"error":"提交失败"}'; return 1; }
+	printf '{"ok":true,"name":"%s","priority":%s}\n' "$(wisp_esc2 "$sid")" "$prio"
+}
+
+cmd_setweight() {
+	local sid=$1 w
+	[ -n "$sid" ] || { echo '{"ok":false,"error":"缺少接入点"}'; return 1; }
+	[ "$(uci -q get "$WISP_CFG.$sid")" = "uplink" ] || {
+		echo '{"ok":false,"error":"接入点不存在"}'; return 1; }
+	w=$(wisp_weight "$2")
+	uci -q set "$WISP_CFG.$sid.priority=$w" || { echo '{"ok":false,"error":"写入失败"}'; return 1; }
+	uci -q commit "$WISP_CFG" || { echo '{"ok":false,"error":"提交失败"}'; return 1; }
+	printf '{"ok":true,"name":"%s","priority":%s}\n' "$(wisp_esc2 "$sid")" "$w"
+}
+
 case "$1" in
 	status)		cmd_status ;;
 	scan)		cmd_scan "$2" ;;
@@ -146,8 +196,10 @@ case "$1" in
 	switch)		cmd_switch "$2" ;;
 	poke)		: >"$WISP_POKE"; echo '{"ok":true}' ;;
 	log)		cmd_log "$2" ;;
+	setprofile)	cmd_setprofile "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" ;;
+	setweight)	cmd_setweight "$2" "$3" ;;
 	*)
-		echo "用法: $0 {status|scan|profiles|switch <名称>|poke|log [行数]}"
+		echo "用法: $0 {status|scan [频段]|profiles|switch <名称>|poke|log [行数]|setweight <名称> <权重>|setprofile ...}"
 		exit 1
 		;;
 esac

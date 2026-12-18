@@ -498,6 +498,10 @@ return view.extend({
 	reload: function() {
 		var self = this;
 
+		// LuCI 的 uci.load 对已加载过的包直接短路，必须 unload 才能读到刚写入的值
+		if (typeof uci.unload === 'function')
+			uci.unload(CFG);
+
 		return uci.load(CFG).then(function() {
 			self.container = dom.content(self.container, self.renderContent()) || self.container;
 			return self.refreshStatus();
@@ -639,29 +643,31 @@ return view.extend({
 			return;
 		}
 
-		var sid = name;
-		if (!sid) {
-			sid = uci.add(CFG, 'uplink');
-		}
-
-		uci.set(CFG, sid, 'ssid', ssid);
-		uci.set(CFG, sid, 'encryption', enc);
-		uci.set(CFG, sid, 'band', refs.band.value);
-		uci.set(CFG, sid, 'priority', String(weight));
-		uci.set(CFG, sid, 'enabled', refs.enabled.checked ? '1' : '0');
-
-		if (enc == 'none')
-			uci.unset(CFG, sid, 'key');
-		else
-			uci.set(CFG, sid, 'key', key);
-
-		if (bssid)
-			uci.set(CFG, sid, 'bssid', bssid);
-		else
-			uci.unset(CFG, sid, 'bssid');
-
 		ui.hideModal();
-		return this.applyConfig(_('接入点 %s 已保存').format(ssid));
+
+		// 统一由后端写入 uci，前端只负责收集字段，避免多字段 set + 缓存导致列表不刷新
+		return fs.exec(CTL, [
+			'setprofile',
+			name || '-',
+			ssid,
+			enc,
+			key,
+			refs.band.value,
+			String(weight),
+			bssid,
+			refs.enabled.checked ? '1' : '0'
+		]).then(function(res) {
+			var out = (res.stdout || '').trim();
+			if (res.code != 0 || out.indexOf('"ok":true') < 0)
+				throw new Error(out || (res.stderr || '').trim() || _('写入失败'));
+			return fs.exec(CTL, [ 'poke' ]).catch(function() {});
+		}).then(function() {
+			ui.addNotification(null, E('p', _('接入点 %s 已保存').format(ssid)), 'info');
+			return self.reload();
+		}).catch(function(err) {
+			ui.addNotification(null,
+				E('p', _('保存失败：%s').format(err && err.message || err)), 'danger');
+		});
 	},
 
 	handleDelete: function(p) {
@@ -693,8 +699,20 @@ return view.extend({
 			return Promise.resolve();
 		}
 		var next = Math.min(99, max + 10);
-		uci.set(CFG, p.name, 'priority', String(next));
-		return this.applyConfig(_('%s 的权重设为 %d').format(p.ssid || p.name, next));
+		var self = this;
+		return fs.exec(CTL, [ 'setweight', p.name, String(next) ]).then(function(res) {
+			var out = (res.stdout || '').trim();
+			if (res.code != 0 || out.indexOf('"ok":true') < 0)
+				throw new Error(out || (res.stderr || '').trim() || _('写入失败'));
+			return fs.exec(CTL, [ 'poke' ]).catch(function() {});
+		}).then(function() {
+			ui.addNotification(null,
+				E('p', _('%s 的权重设为 %d').format(p.ssid || p.name, next)), 'info');
+			return self.reload();
+		}).catch(function(err) {
+			ui.addNotification(null,
+				E('p', _('提权重失败：%s').format(err && err.message || err)), 'danger');
+		});
 	},
 
 	handleConnect: function(p) {
