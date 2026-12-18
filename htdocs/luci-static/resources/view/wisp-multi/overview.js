@@ -147,6 +147,7 @@ return view.extend({
 				band: s.band || 'auto',
 				priority: num(s.priority, 0),
 				bssid: s.bssid || '',
+				hidden: s.hidden == '1',
 				enabled: s.enabled != '0'
 			};
 		});
@@ -296,7 +297,9 @@ return view.extend({
 		var rows = list.length ? list.map(function(p, i) {
 			return E('tr', { 'class': 'tr' }, [
 				E('td', { 'class': 'td' }, String(p.priority)),
-				E('td', { 'class': 'td' }, E('strong', {}, p.ssid || _('(空)'))),
+				E('td', { 'class': 'td' },
+					E('strong', {}, p.ssid || _('(空)')),
+					p.hidden ? E('em', {}, _('（隐藏）')) : ''),
 				E('td', { 'class': 'td' }, lookup(BANDS, p.band, p.band)),
 				E('td', { 'class': 'td' },
 					lookup(ENC_OPTIONS, p.enc, p.enc) +
@@ -586,6 +589,11 @@ return view.extend({
 			'value': isNew ? '' : (p.bssid || '')
 		});
 
+		refs.hidden = E('input', {
+			'type': 'checkbox',
+			'checked': p.hidden ? 'checked' : null
+		});
+
 		refs.enabled = E('input', {
 			'type': 'checkbox',
 			'checked': (!isNew && p.enabled === false) ? null : 'checked'
@@ -604,6 +612,7 @@ return view.extend({
 							_('手工填 0-99，数值越大越优先。例如 A 设 20、B 设 10：在 A 上时保持 A；A 掉线退到 B；A 恢复后下一次扫描就切回 A。权重相同时取信号强的。'))
 					])),
 				row(_('锁定 BSSID'), refs.bssid),
+				row(_('隐藏 SSID'), refs.hidden),
 				row(_('启用'), refs.enabled)
 			]),
 			E('div', { 'class': 'right' }, [
@@ -655,7 +664,8 @@ return view.extend({
 			refs.band.value,
 			String(weight),
 			bssid,
-			refs.enabled.checked ? '1' : '0'
+			refs.enabled.checked ? '1' : '0',
+			refs.hidden.checked ? '1' : '0'
 		]).then(function(res) {
 			var out = (res.stdout || '').trim();
 			if (res.code != 0 || out.indexOf('"ok":true') < 0)

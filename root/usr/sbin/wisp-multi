@@ -200,18 +200,31 @@ while :; do
 
 	# 扫描 + 建候选
 	BAND=$(wisp_radio_band "$W_RADIO")
+	SCANT="$RUN/wisp-multi.scan.tsv"
 	if [ -n "$W_SCANFILE" ] && [ -f "$W_SCANFILE" ]; then
-		cp "$W_SCANFILE" "$RUN/wisp-multi.scan.tsv"
-		wisp_build_candidates "$RUN/wisp-multi.scan.tsv" "$BAND"
+		cp "$W_SCANFILE" "$SCANT"
+		wisp_build_candidates "$SCANT" "$BAND"
 	elif [ -n "$STA" ]; then
-		wisp_scan "$STA" >"$RUN/wisp-multi.scan.tsv" 2>/dev/null
-		wisp_build_candidates "$RUN/wisp-multi.scan.tsv" "$BAND"
+		: >"$SCANT"
+		wisp_scan "$STA" >>"$SCANT" 2>/dev/null
+		# 有更高权重的跨频段接入点时才借频段扫一把，平时不打扰另一个频段的 AP
+		CPRIO=$(wisp_current_prio)
+		for xb in $(wisp_extra_bands "$BAND" "$CPRIO"); do
+			xr=$(wisp_radio_of_band "$xb")
+			[ -n "$xr" ] || continue
+			xd=$(wisp_iface_of_radio "$xr")
+			[ -n "$xd" ] && [ "$xd" != "$STA" ] || continue
+			wisp_log "借用 $xb 频段扫描（有更高权重的跨频段接入点，该频段会闪断一两秒）"
+			wisp_scan "$xd" >>"$SCANT" 2>/dev/null
+		done
+		[ -s "$SCANT" ] && awk -F"\t" '!seen[$4]++' "$SCANT" >"$SCANT.u" 2>/dev/null && mv "$SCANT.u" "$SCANT"
+		wisp_build_candidates "$SCANT" "$BAND"
 	else
 		: >"$WISP_CAND"
 	fi
 
-	# 当前 AP 是否还在扫描结果里（判断"消失"）
-	if [ -n "$L_SSID" ]; then
+	# 当前 AP 是否还在扫描结果里（判断"消失"）；隐藏 SSID 本来就扫不到，不参与这个判定
+	if [ -n "$L_SSID" ] && [ "$(wisp_profile_hidden "$L_SSID")" != "1" ]; then
 		if awk -F'\t' -v s="$L_SSID" '$5 == s { found = 1 } END { exit !found }' \
 			"$RUN/wisp-multi.scan.tsv" 2>/dev/null; then
 			C_LOST_SINCE=''

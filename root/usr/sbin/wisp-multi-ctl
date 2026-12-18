@@ -140,7 +140,7 @@ EOF
 }
 
 cmd_setprofile() {
-	local sid=$1 ssid=$2 enc=$3 key=$4 band=$5 prio=$6 bssid=$7 en=$8
+	local sid=$1 ssid=$2 enc=$3 key=$4 band=$5 prio=$6 bssid=$7 en=$8 hid=$9
 
 	[ -n "$ssid" ] || { echo '{"ok":false,"error":"SSID 不能为空"}'; return 1; }
 	prio=$(wisp_weight "$prio")
@@ -174,9 +174,15 @@ cmd_setprofile() {
 		uci -q delete "$WISP_CFG.$sid.bssid"
 	fi
 
+	if [ "$hid" = "1" ]; then
+		uci -q set "$WISP_CFG.$sid.hidden=1"
+	else
+		uci -q delete "$WISP_CFG.$sid.hidden"
+	fi
+
 	uci -q commit "$WISP_CFG" || { logger -t wisp-multi "setprofile 提交失败 sid=$sid"; echo '{"ok":false,"error":"提交失败"}'; return 1; }
 	logger -t wisp-multi "setprofile 已保存 sid=$sid ssid=$ssid enc=$enc band=$band prio=$prio bssid=$bssid en=$en"
-	printf '{"ok":true,"name":"%s","priority":%s}\n' "$(wisp_esc2 "$sid")" "$prio"
+	printf '{"ok":true,"name":"%s","priority":%s,"hidden":%s}\n' "$(wisp_esc2 "$sid")" "$prio" "$([ "$hid" = "1" ] && echo true || echo false)"
 }
 
 cmd_setweight() {
@@ -198,7 +204,7 @@ case "$1" in
 	switch)		cmd_switch "$2" ;;
 	poke)		: >"$WISP_POKE"; echo '{"ok":true}' ;;
 	log)		cmd_log "$2" ;;
-	setprofile)	cmd_setprofile "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" ;;
+	setprofile)	cmd_setprofile "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" "${10}" ;;
 	setweight)	cmd_setweight "$2" "$3" ;;
 	*)
 		echo "用法: $0 {status|scan [频段]|profiles|switch <名称>|poke|log [行数]|setweight <名称> <权重>|setprofile ...}"

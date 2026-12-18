@@ -195,7 +195,8 @@ wisp_scan() {
 wisp_build_candidates() {
 	local f=$1 band=$2 s ssid prio bnd lock best
 	: >"$WISP_CAND"
-	[ -s "$f" ] || return 0
+	# 扫描结果可能为空（隐藏 SSID 或扫不到），标了 hidden 的接入点仍要进候选
+	[ -f "$f" ] || return 0
 	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^=]*\)=uplink$/\1/p"); do
 		[ "$(uci -q get "$WISP_CFG.$s.enabled" 2>/dev/null)" = "0" ] && continue
 		wisp_is_cooling "$s" && continue
@@ -217,15 +218,20 @@ wisp_build_candidates() {
 			{
 				b = bandof($3 + 0, $2 + 0)
 				if ($5 != ssid) next
-				if (band != "" && b != band) next
-				if (bnd != "auto" && bnd != b) next
+				if (bnd != "auto" && b != bnd) next
 				if (lock != "" && $4 != lock) next
 				sig = $1 + 0
 				if (sig > best) { best = sig; line = $0 }
 			}
 			END { if (line != "") print line }
 		' "$f")
-		[ -n "$best" ] || continue
+		if [ -z "$best" ]; then
+			# 隐藏 SSID：扫描里根本不出现，按占位信号直接进候选，能不能用靠连接结果判断
+			if [ "$(uci -q get "$WISP_CFG.$s.hidden" 2>/dev/null)" = "1" ]; then
+				printf '%s\t-95\t%s\t\t\t%s\t%s\n' "$prio" "$s" "$lock" "$ssid" >>"$WISP_CAND"
+			fi
+			continue
+		fi
 		printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
 			"$prio" "$(printf '%s' "$best" | cut -f1)" "$s" \
 			"$(printf '%s' "$best" | cut -f2)" "$(printf '%s' "$best" | cut -f3)" \
@@ -261,6 +267,54 @@ wisp_cand_field() {	# wisp_cand_field <行> <列>
 #   3) 未连接 -> 连最优；已连最优 -> 保持
 #   4) 当前不可用（掉线/信号过低）-> 连最优
 #   5) 最优权重高于当前 -> 切过去；同权重 -> 保持（不因信号抖动来回切）
+# 该 SSID 对应的 profile 是否标了隐藏（1/0）
+wisp_profile_hidden() {
+	local ssid=$1 s
+	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^=]*\)=uplink$/\1/p"); do
+		if [ "$(uci -q get "$WISP_CFG.$s.ssid" 2>/dev/null)" = "$ssid" ]; then
+			[ "$(uci -q get "$WISP_CFG.$s.hidden" 2>/dev/null)" = "1" ] && { echo 1; return; }
+			echo 0; return
+		fi
+	done
+	echo 0
+}
+
+# 当前连着的接入点权重；没连或没有匹配的 profile 返回 -1
+wisp_current_prio() {
+	local s ssid
+	[ -n "$L_SSID" ] || { echo -1; return; }
+	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^=]*\)=uplink$/\1/p"); do
+		ssid=$(uci -q get "$WISP_CFG.$s.ssid" 2>/dev/null)
+		if [ "$ssid" = "$L_SSID" ]; then
+			wisp_weight "$(uci -q get "$WISP_CFG.$s.priority" 2>/dev/null)"
+			return
+		fi
+	done
+	echo -1
+}
+
+# 哪些频段需要额外扫：profile 里权重比当前连接更高的、且不在当前频段
+wisp_extra_bands() {	# <当前 band> <当前权重>
+	local curband=$1 curprio=${2:--1} s b p
+	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^=]*\)=uplink$/\1/p"); do
+		[ "$(uci -q get "$WISP_CFG.$s.enabled" 2>/dev/null)" = "0" ] && continue
+		b=$(uci -q get "$WISP_CFG.$s.band" 2>/dev/null)
+		[ -n "$b" ] || b=auto
+		[ "$b" = "$curband" ] && continue
+		p=$(wisp_weight "$(uci -q get "$WISP_CFG.$s.priority" 2>/dev/null)")
+		[ "$p" -gt "$curprio" ] 2>/dev/null || continue
+		if [ "$b" = "auto" ]; then
+			# 没指定频段：别的可用射频都扫一遍
+			for xb in 2g 5g 6g; do
+				[ "$xb" = "$curband" ] && continue
+				[ -n "$(wisp_radio_of_band "$xb" 2>/dev/null)" ] && echo "$xb"
+			done
+		else
+			echo "$b"
+		fi
+	done | awk '!seen[$0]++'
+}
+
 # ---- 关联失败冷却 ----------------------------------------------------------
 # 切换后 fail_timeout 秒内没连上目标，就把该接入点冷却 fail_cooldown 秒，
 # 避免“SSID 还在广播但连不上”时反复死磕同一个高权重 AP。
@@ -400,7 +454,7 @@ wisp_apply() {	# wisp_apply <profile> <信道>
 	uci set "wireless.$W_SECTION.disabled=0"
 
 	# 目标频段与当前射频不一致时，把 STA 挪到对应 radio
-	local bnd r now
+	local bnd r now xband=0
 	bnd=$(uci -q get "$WISP_CFG.$name.band" 2>/dev/null)
 	if [ -n "$bnd" ] && [ "$bnd" != "auto" ]; then
 		r=$(wisp_radio_of_band "$bnd")
@@ -408,6 +462,7 @@ wisp_apply() {	# wisp_apply <profile> <信道>
 		if [ -n "$r" ] && [ "$r" != "$now" ]; then
 			uci set "wireless.$W_SECTION.device=$r"
 			W_RADIO=$r
+			xband=1
 			wisp_log "上联频段切到 $bnd（$r）"
 		fi
 	fi
@@ -424,7 +479,8 @@ wisp_apply() {	# wisp_apply <profile> <信道>
 	fi
 	uci commit wireless
 
-	if [ "$W_RELOADALL" = "1" ]; then
+	if [ "$W_RELOADALL" = "1" ] || [ "$xband" = "1" ]; then
+		# 跨频段必须整机 reload，否则旧 radio 上的 STA 接口摘不掉
 		wifi reload
 	else
 		# 只重启目标 radio：另一个频段的 AP 不受影响，hostapd/wpad 只重建一份，内存峰值减半
