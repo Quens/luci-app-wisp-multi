@@ -528,14 +528,17 @@ return view.extend({
 
 	openEditor: function(p) {
 		var self = this;
-		var isNew = !p || !p.name;
+		p = p || {};
+		var isNew = !p.name;
 		var refs = {};
+		// profiles() 给的是 encryption，扫描加入给的是 enc，两种都要认
+		var enc = p.enc || p.encryption || 'psk2';
 
 		refs.ssid = E('input', {
 			'class': 'cbi-input-text',
 			'type': 'text',
 			'maxlength': '32',
-			'value': isNew ? '' : (p.ssid || ''),
+			'value': p.ssid || '',
 			'placeholder': _('上游 WiFi 名称')
 		});
 
@@ -543,7 +546,7 @@ return view.extend({
 			ENC_OPTIONS.map(function(o) {
 				return E('option', {
 					'value': o[0],
-					'selected': (!isNew && p.enc == o[0]) ? 'selected' : null
+					'selected': (enc == o[0]) ? 'selected' : null
 				}, o[1]);
 			}));
 
@@ -551,14 +554,14 @@ return view.extend({
 			'class': 'cbi-input-password',
 			'type': 'password',
 			'maxlength': '63',
-			'value': isNew ? '' : (p.key || '')
+			'value': p.key || ''
 		});
 
 		refs.band = E('select', { 'class': 'cbi-input-select' },
 			BANDS.map(function(o) {
 				return E('option', {
 					'value': o[0],
-					'selected': (!isNew && p.band == o[0]) ? 'selected' : null
+					'selected': ((p.band || 'auto') == o[0]) ? 'selected' : null
 				}, o[1]);
 			}));
 
@@ -569,7 +572,7 @@ return view.extend({
 			'max': '99',
 			'step': '1',
 			'placeholder': '0-99',
-			'value': isNew ? '10' : String(p.priority)
+			'value': (p.priority != null) ? String(p.priority) : '10'
 		});
 
 		refs.bssid = E('input', {
@@ -771,7 +774,7 @@ return view.extend({
 			ssid: r.ssid,
 			enc: r.secure ? 'psk2' : 'none',
 			band: r.band || 'auto',
-			priority: 0,
+			priority: 10,
 			bssid: '',
 			enabled: true
 		});
