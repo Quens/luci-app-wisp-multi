@@ -1,0 +1,6 @@
+*.apk
+*.ipk
+*.tar.gz
+*.zip
+/build/
+.DS_Store

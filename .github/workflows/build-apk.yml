@@ -1,0 +1,68 @@
+name: build-apk
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: shell / js syntax check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: syntax
+        run: |
+          set -eu
+          for f in $(find root -type f \( -name '*.sh' -o -path 'root/usr/sbin/*' -o -path 'root/etc/init.d/*' \)) packaging/post-install install.sh make-apk.sh; do
+            sh -n "$f" && echo "ok $f"
+          done
+          node --check htdocs/luci-static/resources/view/wisp-multi/overview.js
+          python3 -c "import json;[json.load(open(p)) for p in ['root/usr/share/luci/menu.d/luci-app-wisp-multi.json','root/usr/share/rpcd/acl.d/luci-app-wisp-multi.json']]"
+          echo "json ok"
+
+  apk:
+    name: build noarch apk (apk-tools 3 / ADB v3)
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build .apk with apk mkpkg
+        run: |
+          docker run --rm -v "$PWD":/src -w / alpine:3.23 sh -euxc '
+            mkdir -p /build/www
+            cp -r /src/root/. /build/
+            cp -r /src/htdocs/. /build/www/
+            cp /src/packaging/post-install /tmp/post-install
+            chmod +x /tmp/post-install
+            chown -R 0:0 /build /tmp/post-install
+
+            apk mkpkg \
+              --info name:luci-app-wisp-multi \
+              --info version:1.0.0-r1 \
+              --info arch:noarch \
+              --info description:"LuCI multi-uplink WISP auto-switch by weight for OpenWrt 25.12" \
+              --info license:MIT \
+              --info origin:luci-app-wisp-multi \
+              --info maintainer:"Quens <quens@189.cn>" \
+              --info url:https://github.com/Quens/luci-app-wisp-multi \
+              --info depends:"luci-base iwinfo iw jshn" \
+              --script post-install:/tmp/post-install \
+              --files /build \
+              --output /src/luci-app-wisp-multi-1.0.0-r1.apk
+          '
+
+      - name: Inspect package
+        run: |
+          ls -l luci-app-wisp-multi-1.0.0-r1.apk
+          head -c 4 luci-app-wisp-multi-1.0.0-r1.apk | xxd
+          docker run --rm -v "$PWD":/src alpine:3.23 apk adbdump /src/luci-app-wisp-multi-1.0.0-r1.apk | head -50
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: luci-app-wisp-multi-apk
+          path: luci-app-wisp-multi-1.0.0-r1.apk
+          if-no-files-found: error

@@ -1,0 +1,25 @@
+{
+	"luci-app-wisp-multi": {
+		"description": "Grant access to the multi-uplink WISP page and its helper",
+		"read": {
+			"ubus": {
+				"uci": [ "get", "changes", "configs" ],
+				"file": [ "exec" ],
+				"iwinfo": [ "scan", "info" ]
+			},
+			"uci": [ "wisp-multi", "wireless" ]
+		},
+		"write": {
+			"file": {
+				"/sbin/uci": [ "exec" ],
+				"/usr/sbin/uci": [ "exec" ],
+				"/usr/sbin/wisp-multi-ctl": [ "exec" ]
+			},
+			"ubus": {
+				"uci": [ "add", "set", "delete", "commit", "apply", "order" ],
+				"file": [ "exec" ]
+			},
+			"uci": [ "wisp-multi", "wireless" ]
+		}
+	}
+}

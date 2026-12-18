@@ -1,0 +1,13 @@
+{
+	"admin/network/wisp-multi": {
+		"title": "无线万能中继",
+		"order": 62,
+		"action": {
+			"type": "view",
+			"path": "wisp-multi/overview"
+		},
+		"depends": {
+			"acl": [ "luci-app-wisp-multi" ]
+		}
+	}
+}

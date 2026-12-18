@@ -1,0 +1,170 @@
+# luci-app-wisp-multi
+
+OpenWrt 25.12（apk 包管理、LuCI 客户端 JS）上的**无线万能中继（WISP）多接入点自动切换**插件。
+
+给每个上游 WiFi 手工填一个 **权重 0–99**，插件按权重决定连哪个：
+
+- 连**权重最高**的可接入点；
+- 权重最高的那台不可连时，自动退到**可连列表里权重最高的**；
+- 默认每 **10 分钟**扫描一次，发现权重更高的接入点就切过去；
+- 权重相同时，选信号强的；权重相同且已连着，就不折腾。
+
+适用于 `Quens/openwrt-ipq50xx-QSDK-NSS`（IPQ50xx + ath11k + NSS）这类把 5G 射频当 STA 上联的机器；只要 LuCI 是 25.x（JS 页面）、系统有 `ubus call iwinfo scan`，都能用。
+
+## 决策逻辑
+
+```
+候选 = 启用的接入点 ∩ 本次扫描到 ∩ 信号 ≥ min_rssi ∩ 频段匹配
+排序 = 权重降序 → 信号降序
+```
+
+| 当前情况 | 动作 |
+|---|---|
+| 没连上 | 连候选第一名 |
+| 已连候选第一名 | 保持 |
+| 当前接入点掉线（信号低于 `min_rssi`，或从扫描结果消失超过 `lost_timeout` 秒） | 切到候选第一名 |
+| 候选第一名权重 > 当前权重 | 切过去（`min_dwell` 冷却内不切） |
+| 权重相同 | 保持，不因信号抖动来回跳 |
+| `auto_switch` 关闭 | 只报告，不自动切 |
+
+掉线检测走两条路：一是 `iw link` 里的信号低于门限，二是当前 SSID 从扫描结果里消失并持续 `lost_timeout` 秒。两者任一成立即判死，所以上游路由器**直接断电**（SSID 消失）也能在几十秒内切走。
+
+扫描间隔默认 600 秒（10 分钟）。断线状态下用 `retry_interval`（默认 15 秒）快速重试，不会傻等 10 分钟。
+
+## 安装
+
+### 方式一：apk 包（推荐）
+
+从 Releases 或 CI artifact 拿到 `luci-app-wisp-multi-1.0.0-r1.apk`，传到路由器：
+
+```sh
+scp luci-app-wisp-multi-1.0.0-r1.apk root@192.168.1.1:/tmp/
+ssh root@192.168.1.1
+apk add --allow-untrusted /tmp/luci-app-wisp-multi-1.0.0-r1.apk
+```
+
+装完刷新 LuCI，菜单在 **网络 → 无线万能中继**。
+
+### 方式二：直接拷文件（不打包）
+
+```sh
+./install.sh root@192.168.1.1
+```
+
+脚本会把 `root/` 和 `htdocs/` 同步到设备、补可执行位、清 LuCI 缓存并启用服务。适合边改边试。
+
+### 依赖
+
+`luci-base`、`iwinfo`、`iw`、`jshn`（`/usr/share/libubox/jshn.sh`，用来解析 `ubus call iwinfo scan` 的 JSON）。固件里一般都有。
+
+## 配置
+
+### 页面上配
+
+1. 打开 **网络 → 无线万能中继**，先开「启用 WISP」。
+2. 点「搜索 WiFi」，扫到上游后点「添加」，填密码、频段、**权重**（0–99）。
+3. 保存后守护进程立刻重扫并决策。
+
+「提权重」按钮会把该接入点的权重抬到当前最高值 +10（上限 99），等价于「优先连它」。
+
+### 命令行配
+
+```sh
+uci set wisp-multi.globals.enabled='1'
+uci set wisp-multi.globals.section='wwan'      # wireless 里 mode=sta 的 section 名
+uci set wisp-multi.globals.radio='radio1'
+uci set wisp-multi.globals.scan_interval='600'
+uci set wisp-multi.globals.min_rssi='-78'
+
+uci set wisp-multi.home='uplink'
+uci set wisp-multi.home.ssid='Home-5G'
+uci set wisp-multi.home.encryption='psk2'
+uci set wisp-multi.home.key='yourpassword'
+uci set wisp-multi.home.band='5g'
+uci set wisp-multi.home.priority='20'          # 权重 0-99
+
+uci set wisp-multi.office='uplink'
+uci set wisp-multi.office.ssid='Office-5G'
+uci set wisp-multi.office.encryption='psk2'
+uci set wisp-multi.office.key='yourpassword'
+uci set wisp-multi.office.band='5g'
+uci set wisp-multi.office.priority='10'
+
+uci commit wisp-multi
+/etc/init.d/wisp-multi enable
+/etc/init.d/wisp-multi restart
+```
+
+### 参数
+
+| 项 | 默认 | 说明 |
+|---|---|---|
+| `enabled` | 0 | 总开关 |
+| `section` | 空 | `mode=sta` 的 wifi-iface 名，留空则自动找第一个 |
+| `radio` | 空 | 上联射频，留空跟随 `section` 的 `device` |
+| `scan_interval` | 600 | 已连接时的扫描周期（秒） |
+| `retry_interval` | 15 | 未连接时的重试周期（秒） |
+| `min_rssi` | -78 | 低于此值视为不可连 |
+| `lost_timeout` | 45 | 当前 AP 从扫描结果消失多久判掉线（秒） |
+| `min_dwell` | 120 | 两次切换的最小间隔（秒） |
+| `follow_channel` | 1 | 切过去时是否跟随目标 AP 的信道 |
+| `auto_switch` | 1 | 是否允许自动切换（关掉就只能手动点） |
+| `wan_priority` | 0 | 开则 WAN 口有网时暂停 WISP |
+| `reload_all` | 1 | 1 = `wifi reload`，0 = 只重启该射频 |
+| `dry_run` | 0 | 1 = 只记日志不真改配置 |
+
+## 命令行工具
+
+```sh
+wisp-multi-ctl status     # 当前状态、正在连的 AP、候选列表（JSON）
+wisp-multi-ctl profiles   # 已保存的接入点
+wisp-multi-ctl scan       # 主动扫一次附近的 WiFi
+wisp-multi-ctl switch home  # 手动切到某接入点
+wisp-multi-ctl log 50     # 最近 50 行日志
+```
+
+日志在 `/var/log/wisp-multi.log`，同时进 `logread -e wisp-multi`。
+
+## 编译 apk
+
+本包是纯 shell + JS + JSON 的 `noarch` 包，不需要 OpenWrt SDK：
+
+```sh
+./make-apk.sh          # 需要 docker（macOS 可 colima）
+```
+
+也可以直接推 GitHub，`.github/workflows/build-apk.yml` 用 `alpine:3.23` 里的 `apk mkpkg` 出包并上传 artifact。字段只写 `name/version/arch/description/license/origin/maintainer/url/depends`——`apk mkpkg` 不接受 `installed-size`、`file-size` 这类 info。
+
+## 排查
+
+**一直不切换**
+看 `wisp-multi-ctl status` 里的 `candidates` 是否为空：
+- 空 → 扫描没扫到，或 SSID/频段对不上，或信号低于 `min_rssi`；
+- 有 → 看 `reason` 字段，常见是「切换冷却中」（`min_dwell` 内）或「自动切换已关闭」。
+
+**切过去连不上**
+多为密码错或加密方式不对（`psk2` / `sae` / `sae-mixed`）。先把 `dry_run=1` 打开，看日志里打算切到哪个 BSSID，再手动改 `wireless` 验证。
+
+**切换后 WAN 侧短暂断流**
+切换本质是 `wifi reload` 重启 STA 接口，DHCP 要重新拿地址，正常 5–15 秒。想更快就设 `reload_all=0`，只重启上联那个射频。
+
+**NSS 机器上 5G 上联偶发断流**
+这是 IPQ50xx + NSS 的已知问题（hostapd 统计不到 offload 流量、`max_inactivity` 误判），不是本插件造成的。本插件只负责「断了就换下一个」，不解决底层掉线。
+
+## 目录
+
+```
+Makefile                                   OpenWrt 包定义
+root/usr/lib/wisp-multi/common.sh          配置读取 / 扫描 / 候选 / 决策 / 应用
+root/usr/sbin/wisp-multi                   守护进程（procd 拉起）
+root/usr/sbin/wisp-multi-ctl               命令行工具
+root/etc/init.d/wisp-multi                 procd 服务
+root/etc/config/wisp-multi                 默认配置
+root/usr/share/luci/menu.d/                菜单
+root/usr/share/rpcd/acl.d/                 权限
+htdocs/luci-static/resources/view/wisp-multi/overview.js   LuCI 页面
+```
+
+## License
+
+MIT

@@ -1,0 +1,247 @@
+#!/bin/sh
+# wisp-multi：多接入点无线中继守护进程
+# 职责：周期扫描 → 排序候选 → 决定是否切换 → 改 wireless 配置并重连
+# 用法：wisp-multi [--once]
+#   --once  只跑一轮（调试/测试用）
+
+[ -f /usr/share/libubox/jshn.sh ] && . /usr/share/libubox/jshn.sh
+. "${WISP_LIB:-/usr/lib/wisp-multi/common.sh}"
+
+ONCE=0
+MAXCYCLES=0
+case "$1" in
+	--once) ONCE=1 ;;
+	--cycles) MAXCYCLES=$2 ;;
+esac
+
+RUN=$WISP_RUN
+mkdir -p "$RUN" 2>/dev/null
+
+# 运行期状态
+C_LOST_SINCE=''
+C_LAST_SWITCH=''
+C_SINCE=''
+C_SINCE_BSSID=''
+WAN_DISABLED=0
+STATE=init
+REASON=''
+
+wisp_freq_to_channel() {
+	local f=$1
+	if [ -z "$f" ] || [ "$f" -lt 1000 ] 2>/dev/null; then echo ''; return; fi
+	if [ "$f" -lt 2500 ] 2>/dev/null; then
+		echo $(( (f - 2407) / 5 ))
+	elif [ "$f" -lt 5925 ] 2>/dev/null; then
+		echo $(( (f - 5000) / 5 ))
+	else
+		echo $(( (f - 5950) / 5 ))
+	fi
+}
+
+wan_is_up() {
+	local st
+	st=$(ubus call "network.interface.$W_WAN" status 2>/dev/null | jsonfilter -e '@.up' 2>/dev/null)
+	[ "$st" = "true" ]
+}
+
+write_status() {
+	local tmp=$RUN/wisp-multi.status.tmp first=1 line name sig ch prio ssid bssid state=$1
+	{
+		printf '{"state":"%s",' "$state"
+		printf '"enabled":%s,"auto_switch":%s,' \
+			"$( [ "$W_ENABLED" = 1 ] && echo 1 || echo 0 )" \
+			"$( [ "$W_AUTO" = 1 ] && echo 1 || echo 0 )"
+		printf '"section":"%s","radio":"%s","iface":"%s",' \
+			"$(wisp_esc "$W_SECTION")" "$(wisp_esc "$W_RADIO")" "$(wisp_esc "$STA")"
+		printf '"reason":"%s",' "$(wisp_esc "$REASON")"
+		printf '"ts":%s,' "$(date +%s)"
+
+		# 当前连接
+		if [ -n "$L_SSID" ]; then
+			printf '"active":{"ssid":"%s","bssid":"%s","signal":%s,"channel":"%s","since":%s},' \
+				"$(wisp_esc "$L_SSID")" "$(wisp_esc "$L_BSSID")" \
+				"$( [ -n "$L_SIGNAL" ] && echo "$L_SIGNAL" || echo 0 )" \
+				"$(wisp_esc "$(wisp_freq_to_channel "$L_FREQ")")" \
+				"$( [ -n "$C_SINCE" ] && echo "$C_SINCE" || echo 0 )"
+		else
+			printf '"active":null,'
+		fi
+
+		printf '"best":'
+		if [ -s "$WISP_CAND" ]; then
+			line=$(head -n1 "$WISP_CAND")
+			printf '{"name":"%s","priority":%s,"signal":%s,"ssid":"%s","channel":"%s"},' \
+				"$(wisp_esc "$(wisp_cand_field "$line" 3)")" \
+				"$(wisp_cand_field "$line" 1)" "$(wisp_cand_field "$line" 2)" \
+				"$(wisp_esc "$(wisp_cand_field "$line" 7)")" \
+				"$(wisp_cand_field "$line" 4)"
+		else
+			printf 'null,'
+		fi
+
+		printf '"candidates":['
+		if [ -s "$WISP_CAND" ]; then
+			while IFS="$TAB" read -r prio sig name ch freq bssid ssid; do
+				[ $first = 1 ] && first=0 || printf ','
+				printf '{"name":"%s","priority":%s,"signal":%s,"channel":"%s","bssid":"%s","ssid":"%s"}' \
+					"$(wisp_esc "$name")" "${prio:-0}" "${sig:-0}" "$(wisp_esc "$ch")" \
+					"$(wisp_esc "$bssid")" "$(wisp_esc "$ssid")"
+			done <"$WISP_CAND"
+		fi
+		printf '],"last_switch":%s}' "$( [ -n "$C_LAST_SWITCH" ] && echo "$C_LAST_SWITCH" || echo 0 )"
+	} >"$tmp" 2>/dev/null
+	mv "$tmp" "$WISP_STATUS" 2>/dev/null
+}
+
+# 处理 ctl 下发的命令
+handle_cmd() {
+	local action name ch
+	[ -s "$WISP_CMD" ] || return 0
+	read -r action name <"$WISP_CMD"
+	rm -f "$WISP_CMD"
+
+	case "$action" in
+		switch)
+			[ -n "$name" ] || return 0
+			[ "$(uci -q get "$WISP_CFG.$name")" = "uplink" ] || {
+				wisp_log "手动切换失败：$name 不存在"; return 0; }
+			ch=''
+			# 取该 profile 最近一次扫描到的信道
+			if [ -s "$WISP_CAND" ]; then
+				ch=$(awk -F'\t' -v n="$name" '$3 == n { print $4; exit }' "$WISP_CAND")
+			fi
+			wisp_log "手动切换 -> $name"
+			REASON="手动切换到 $name"
+			wisp_apply "$name" "$ch"
+			C_LAST_SWITCH=$(date +%s); C_LOST_SINCE=''
+			;;
+		rescan)
+			;;
+	esac
+}
+
+CYCLES=0
+while :; do
+	CYCLES=$(( CYCLES + 1 ))
+	wisp_load
+
+	# 总开关关闭：不动无线，只报告
+	if [ "$W_ENABLED" != "1" ]; then
+		STATE=disabled; REASON='WISP 未启用'; STA=''
+		L_SSID=''
+		: >"$WISP_CAND"
+		write_status disabled
+		[ "$ONCE" = 1 ] && break
+		sleep 10
+		continue
+	fi
+
+	if [ -z "$W_SECTION" ]; then
+		STATE=no_sta; REASON='找不到 mode=sta 的无线接口'
+		write_status no_sta
+		[ "$ONCE" = 1 ] && break
+		sleep 15
+		continue
+	fi
+
+	# WAN 口优先：有线可用时把 STA 停掉
+	if [ "$W_WANPRIO" = "1" ] && wan_is_up; then
+		if [ "$WAN_DISABLED" = "0" ]; then
+			uci set "wireless.$W_SECTION.disabled=1"
+			uci commit wireless
+			[ "$W_DRY" = "1" ] || wifi reload
+			WAN_DISABLED=1
+			wisp_log "WAN 可用，暂停 WISP"
+		fi
+		STATE=wan_priority; REASON='WAN 口网络优先，WISP 暂停'
+		STA=$(wisp_sta_ifname); L_SSID=''
+		: >"$WISP_CAND"
+		write_status wan_priority
+		[ "$ONCE" = 1 ] && break
+		sleep 15
+		continue
+	fi
+
+	if [ "$WAN_DISABLED" = "1" ]; then
+		uci set "wireless.$W_SECTION.disabled=0"
+		uci commit wireless
+		[ "$W_DRY" = "1" ] || wifi reload
+		WAN_DISABLED=0
+		wisp_log "WAN 断开，恢复 WISP"
+	fi
+
+	handle_cmd
+
+	STA=$(wisp_sta_ifname)
+
+	# 读当前连接
+	if wisp_read_link "$STA"; then
+		if [ "$L_BSSID" != "$C_SINCE_BSSID" ]; then
+			C_SINCE=$(date +%s); C_SINCE_BSSID=$L_BSSID
+		fi
+	else
+		C_SINCE=''; C_SINCE_BSSID=''
+	fi
+
+	# 扫描 + 建候选
+	BAND=$(wisp_radio_band "$W_RADIO")
+	if [ -n "$W_SCANFILE" ] && [ -f "$W_SCANFILE" ]; then
+		cp "$W_SCANFILE" "$RUN/wisp-multi.scan.tsv"
+		wisp_build_candidates "$RUN/wisp-multi.scan.tsv" "$BAND"
+	elif [ -n "$STA" ]; then
+		wisp_scan "$STA" >"$RUN/wisp-multi.scan.tsv" 2>/dev/null
+		wisp_build_candidates "$RUN/wisp-multi.scan.tsv" "$BAND"
+	else
+		: >"$WISP_CAND"
+	fi
+
+	# 当前 AP 是否还在扫描结果里（判断"消失"）
+	if [ -n "$L_SSID" ]; then
+		if awk -F'\t' -v s="$L_SSID" '$5 == s { found = 1 } END { exit !found }' \
+			"$RUN/wisp-multi.scan.tsv" 2>/dev/null; then
+			C_LOST_SINCE=''
+		elif [ -z "$C_LOST_SINCE" ]; then
+			C_LOST_SINCE=$(date +%s)
+			wisp_log "当前接入点 $L_SSID 从扫描结果中消失"
+		fi
+	else
+		C_LOST_SINCE=''
+	fi
+
+	wisp_decide
+
+	case "$D_ACTION" in
+		switch)
+			STATE=switching; REASON=$D_REASON
+			wisp_log "$D_REASON"
+			CH=''
+			[ -s "$WISP_CAND" ] && [ "$(wisp_cand_field "$(head -n1 "$WISP_CAND")" 3)" = "$D_NAME" ] && \
+				CH=$(wisp_cand_field "$(head -n1 "$WISP_CAND")" 4)
+			wisp_apply "$D_NAME" "$CH"
+			C_LAST_SWITCH=$(date +%s); C_LOST_SINCE=''
+			wisp_read_link "$STA"
+			;;
+		stay)
+			STATE=$([ -n "$L_SSID" ] && echo up || echo idle)
+			REASON=$D_REASON
+			;;
+		*)
+			STATE=$([ -n "$L_SSID" ] && echo up || echo idle)
+			REASON=$D_REASON
+			;;
+	esac
+
+	write_status "$STATE"
+
+	[ "$ONCE" = 1 ] && break
+	[ "$MAXCYCLES" -gt 0 ] && [ "$CYCLES" -ge "$MAXCYCLES" ] && break
+
+	# 可被 poke 打断的 sleep
+	[ -n "$L_SSID" ] && IV=$W_INTERVAL || IV=$W_RETRY
+	i=0
+	while [ "$i" -lt "$IV" ]; do
+		[ -f "$WISP_POKE" ] && { rm -f "$WISP_POKE"; break; }
+		sleep 1
+		i=$(( i + 1 ))
+	done
+done

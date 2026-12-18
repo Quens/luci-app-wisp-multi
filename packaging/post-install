@@ -1,0 +1,13 @@
+#!/bin/sh
+# apk 安装后脚本：清 LuCI 缓存、重载 rpcd、启用服务
+# IPKG_INSTROOT 非空说明是在构建/镜像阶段执行，跳过运行时动作
+
+[ -n "${IPKG_INSTROOT:-}" ] && exit 0
+
+rm -f /tmp/luci-indexcache* 2>/dev/null
+rm -rf /tmp/luci-modulecache 2>/dev/null
+
+/etc/init.d/rpcd reload 2>/dev/null
+/etc/init.d/wisp-multi enable 2>/dev/null
+
+exit 0

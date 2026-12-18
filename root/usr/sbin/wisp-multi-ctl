@@ -1,0 +1,105 @@
+#!/bin/sh
+# wisp-multi-ctl：给 LuCI 用的小工具
+#   status            打印守护进程状态（JSON）
+#   scan              立即扫描并打印附近 AP（JSON）
+#   switch <名称>      手动切到某个已存接入点
+#   poke              让守护进程立刻跑一轮
+#   log [行数]         打印运行日志（JSON 数组）
+#   profiles          打印已存接入点（JSON，供页面快速读取）
+
+[ -f /usr/share/libubox/jshn.sh ] && . /usr/share/libubox/jshn.sh
+. "${WISP_LIB:-/usr/lib/wisp-multi/common.sh}"
+
+wisp_esc2() { wisp_esc "$1"; }
+
+cmd_scan() {
+	local dev first=1 line sig ch freq bssid ssid
+	dev=$(wisp_sta_ifname)
+	[ -n "$dev" ] || { echo '{"error":"找不到 STA 无线接口，请先启用 WISP"}'; return 1; }
+
+	wisp_scan "$dev" >"$WISP_RUN/wisp-multi.scan.tsv" 2>/dev/null || {
+		echo '{"error":"扫描失败（接口忙或驱动不支持）"}'; return 1; }
+
+	echo '{"results":['
+	while IFS="$TAB" read -r sig ch freq bssid ssid; do
+		[ -n "$ssid" ] || continue
+		[ $first = 1 ] && first=0 || echo ','
+		printf '{"ssid":"%s","bssid":"%s","signal":%s,"channel":"%s","band":"%s"}' \
+			"$(wisp_esc2 "$ssid")" "$(wisp_esc2 "$bssid")" "${sig:-0}" \
+			"$(wisp_esc2 "$ch")" "$(wisp_band_of_freq "${freq:-0}")"
+	done <"$WISP_RUN/wisp-multi.scan.tsv"
+	echo ']}'
+}
+
+cmd_status() {
+	[ -s "$WISP_STATUS" ] || { echo '{"state":"stopped","active":null,"candidates":[]}'; return 0; }
+	cat "$WISP_STATUS"
+}
+
+cmd_profiles() {
+	local s first=1 ssid enc key prio band lock en
+	echo '{"profiles":['
+	for s in $(uci show "$WISP_CFG" 2>/dev/null | sed -n "s/^$WISP_CFG\.\([^.[]*\)=uplink$/\1/p"); do
+		ssid=$(uci -q get "$WISP_CFG.$s.ssid" 2>/dev/null)
+		enc=$(uci -q get "$WISP_CFG.$s.encryption" 2>/dev/null)
+		key=$(uci -q get "$WISP_CFG.$s.key" 2>/dev/null)
+		prio=$(wisp_weight "$(uci -q get "$WISP_CFG.$s.priority" 2>/dev/null)")
+		band=$(uci -q get "$WISP_CFG.$s.band" 2>/dev/null)
+		lock=$(uci -q get "$WISP_CFG.$s.bssid" 2>/dev/null)
+		en=$(uci -q get "$WISP_CFG.$s.enabled" 2>/dev/null)
+		[ $first = 1 ] && first=0 || echo ','
+		printf '{"name":"%s","ssid":"%s","encryption":"%s","has_key":%s,"priority":%s,"band":"%s","bssid":"%s","enabled":%s}' \
+			"$(wisp_esc2 "$s")" "$(wisp_esc2 "$ssid")" "$(wisp_esc2 "${enc:-psk2}")" \
+			"$( [ -n "$key" ] && echo true || echo false )" "${prio:-0}" \
+			"$(wisp_esc2 "${band:-auto}")" "$(wisp_esc2 "$lock")" \
+			"$( [ "$en" = "0" ] && echo false || echo true )"
+	done
+	echo ']}'
+}
+
+cmd_switch() {
+	local name=$1
+	[ -n "$name" ] || { echo '{"error":"缺少接入点名称"}'; return 1; }
+	[ "$(uci -q get "$WISP_CFG.$name")" = "uplink" ] || {
+		echo '{"error":"接入点不存在"}'; return 1; }
+
+	echo "switch $name" >"$WISP_CMD"
+	: >"$WISP_POKE"
+
+	# 等守护进程执行完（最多 25 秒）
+	local i=0
+	while [ "$i" -lt 25 ]; do
+		sleep 1
+		i=$(( i + 1 ))
+		[ -f "$WISP_CMD" ] || break
+	done
+	cmd_status
+}
+
+cmd_log() {
+	local n=${1:-40} first=1 line
+	case "$n" in ''|*[!0-9]*) n=40 ;; esac
+	echo '{"lines":['
+	if [ -f "$WISP_LOG" ]; then
+		while IFS= read -r line; do
+			[ $first = 1 ] && first=0 || echo ','
+			printf '"%s"' "$(wisp_esc2 "$line")"
+		done <<EOF
+$(tail -n "$n" "$WISP_LOG" 2>/dev/null)
+EOF
+	fi
+	echo ']}'
+}
+
+case "$1" in
+	status)		cmd_status ;;
+	scan)		cmd_scan ;;
+	profiles)	cmd_profiles ;;
+	switch)		cmd_switch "$2" ;;
+	poke)		: >"$WISP_POKE"; echo '{"ok":true}' ;;
+	log)		cmd_log "$2" ;;
+	*)
+		echo "用法: $0 {status|scan|profiles|switch <名称>|poke|log [行数]}"
+		exit 1
+		;;
+esac

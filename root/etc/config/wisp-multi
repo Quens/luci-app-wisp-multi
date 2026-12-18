@@ -1,0 +1,28 @@
+#!/bin/sh
+# wisp-multi 默认配置（由 LuCI 页面维护，一般不用手改）
+
+config globals 'globals'
+	option enabled '0'
+	option auto_switch '1'
+	option section ''
+	option radio ''
+	option scan_interval '600'
+	option retry_interval '15'
+	option min_rssi '-78'
+	option lost_timeout '45'
+	option min_dwell '120'
+	option follow_channel '1'
+	option wan_priority '0'
+	option wan_iface 'wan'
+	option reload_all '1'
+	option dry_run '0'
+
+# 接入点示例（改成自己的 SSID / 密码即可，或用页面里的「搜索 WiFi」添加）
+#
+# config uplink 'home'
+#	option ssid 'Home-5G'
+#	option encryption 'psk2'
+#	option key 'yourpassword'
+#	option band '5g'
+#	option priority '20'      # 权重 0-99，越大越优先（手工填）
+#	option enabled '1'
