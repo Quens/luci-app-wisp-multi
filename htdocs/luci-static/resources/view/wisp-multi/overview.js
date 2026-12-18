@@ -355,8 +355,23 @@ return view.extend({
 		this.scanBox = E('div', { 'class': 'cbi-section-node' },
 			E('em', {}, _('点「搜索 WiFi」扫描附近接入点。')));
 
+		this.scanBand = E('select', { 'class': 'cbi-input-select' }, [
+			E('option', { 'value': 'auto', 'selected': 'selected' }, _('自动（上联频段）')),
+			E('option', { 'value': '2g' }, _('2.4 GHz')),
+			E('option', { 'value': '5g' }, _('5 GHz')),
+			E('option', { 'value': 'all' }, _('全部频段'))
+		]);
+
 		return E('div', { 'class': 'cbi-section' }, [
 			E('h3', {}, _('附近无线网络')),
+			E('div', { 'class': 'cbi-value' }, [
+				E('label', { 'class': 'cbi-value-title' }, _('扫描频段')),
+				E('div', { 'class': 'cbi-value-field' }, [
+					this.scanBand,
+					E('div', { 'class': 'cbi-value-description' },
+						_('上联在 5G 时也能扫 2.4G：选上对应频段再点「搜索 WiFi」。借用该频段接口扫描，那边的 WiFi 会闪断一两秒。'))
+				])
+			]),
 			this.scanBox,
 			E('div', { 'class': 'cbi-page-actions' }, [
 				E('button', {
@@ -696,10 +711,11 @@ return view.extend({
 
 	handleScan: function() {
 		var self = this;
-		var btn = E('em', {}, _('扫描中…'));
+		var mode = (this.scanBand && this.scanBand.value) || 'auto';
+		var btn = E('em', {}, _('扫描中…（换频段要几秒）'));
 		dom.content(this.scanBox, btn);
 
-		return ctl([ 'scan' ]).then(function(data) {
+		return ctl([ 'scan', mode ]).then(function(data) {
 			if (data.error) {
 				dom.content(self.scanBox, E('em', {}, data.error));
 				return;
@@ -730,7 +746,10 @@ return view.extend({
 
 			dom.content(self.scanBox, E('div', {}, [
 				E('p', { 'class': 'cbi-value-description' },
-					_('只扫描当前上联射频所在的频段（上联在 5G 就看不到 2.4G 的接入点）。')),
+					mode == 'auto'
+						? _('只扫描上联射频所在的频段。想找别的频段，把上面的「扫描频段」换掉。')
+						: _('本次扫描包含 %s。加入别的频段的接入点后，切换时会自动把上联移到对应射频。').format(
+							mode == 'all' ? _('2.4G 和 5G') : (mode == '2g' ? '2.4 GHz' : '5 GHz'))),
 				E('table', { 'class': 'table' }, [
 				E('tr', { 'class': 'tr table-titles' }, [
 					E('th', { 'class': 'th' }, _('SSID')),

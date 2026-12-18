@@ -135,6 +135,25 @@ wisp_read_link() {
 	[ -n "$L_SSID" ]
 }
 
+# band(2g/5g/6g) -> wireless 里的 wifi-device 名
+wisp_radio_of_band() {
+	local b=$1 r
+	for r in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+		[ "$(uci -q get "wireless.$r.band" 2>/dev/null)" = "$b" ] && { printf '%s' "$r"; return 0; }
+	done
+	return 1
+}
+
+# radio 名 -> 该 radio 上的一个可用接口（优先 STA，避免扫描打断 AP）
+wisp_iface_of_radio() {
+	local r=$1 all i
+	all=$(ubus call network.wireless status 2>/dev/null | jsonfilter -e "@.$r.interfaces[*].ifname" 2>/dev/null)
+	i=$(printf '%s\n' "$all" | grep 'sta' | sed -n '1p')
+	[ -n "$i" ] || i=$(printf '%s\n' "$all" | grep -v '^$' | sed -n '1p')
+	[ -n "$i" ] || return 1
+	printf '%s' "$i"
+}
+
 # 扫描：输出 TSV  signal  channel  freq  bssid  ssid
 wisp_scan() {
 	local dev=$1 keys k sig ch freq bssid ssid
@@ -342,6 +361,19 @@ wisp_apply() {	# wisp_apply <profile> <信道>
 		uci -q delete "wireless.$W_SECTION.bssid"
 	fi
 	uci set "wireless.$W_SECTION.disabled=0"
+
+	# 目标频段与当前射频不一致时，把 STA 挪到对应 radio
+	local bnd r now
+	bnd=$(uci -q get "$WISP_CFG.$name.band" 2>/dev/null)
+	if [ -n "$bnd" ] && [ "$bnd" != "auto" ]; then
+		r=$(wisp_radio_of_band "$bnd")
+		now=$(uci -q get "wireless.$W_SECTION.device" 2>/dev/null)
+		if [ -n "$r" ] && [ "$r" != "$now" ]; then
+			uci set "wireless.$W_SECTION.device=$r"
+			W_RADIO=$r
+			wisp_log "上联频段切到 $bnd（$r）"
+		fi
+	fi
 
 	# 跟随信道：只在本 radio 上改，避免不同信道时 STA 连不上同 radio 的 AP
 	if [ "$W_FOLLOW" = "1" ] && [ -n "$ch" ] && [ -n "$W_RADIO" ]; then

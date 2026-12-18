@@ -26,22 +26,57 @@ wisp_band_of() {	# <channel> <freq>
 }
 
 cmd_scan() {
-	local dev first=1 line sig ch freq bssid ssid sec
-	dev=$(wisp_sta_ifname)
-	[ -n "$dev" ] || { echo '{"error":"找不到 STA 无线接口，请先启用 WISP"}'; return 1; }
+	local mode=${1:-auto} dev targets='' tmp first=1 sig ch freq bssid ssid sec
+	tmp="$WISP_RUN/wisp-multi.scan.$$"
+	: >"$tmp"
 
-	wisp_scan "$dev" >"$WISP_RUN/wisp-multi.scan.tsv" 2>/dev/null || {
-		echo '{"error":"扫描失败（接口忙或驱动不支持）"}'; return 1; }
+	case "$mode" in
+		auto|'')
+			targets=$(wisp_sta_ifname)
+			;;
+		2g|5g|6g)
+			dev=$(wisp_radio_of_band "$mode") || dev=''
+			[ -n "$dev" ] || { rm -f "$tmp"; echo '{"error":"这台设备没有该频段的射频"}'; return 1; }
+			targets=$(wisp_iface_of_radio "$dev")
+			;;
+		all)
+			for dev in $(uci show wireless 2>/dev/null | sed -n 's/^wireless\.\([^.=]*\)=wifi-device$/\1/p'); do
+				targets="$targets $(wisp_iface_of_radio "$dev")"
+			done
+			;;
+		*)
+			rm -f "$tmp"
+			echo '{"error":"未知的扫描频段（auto|2g|5g|6g|all）"}'
+			return 1
+			;;
+	esac
+
+	[ -n "$targets" ] || { rm -f "$tmp"; echo '{"error":"找不到可用的无线接口"}'; return 1; }
+
+	for dev in $targets; do
+		wisp_scan "$dev" >>"$tmp" 2>/dev/null
+	done
+
+	if [ ! -s "$tmp" ]; then
+		rm -f "$tmp"
+		echo '{"error":"扫描失败（接口忙或驱动不支持）"}'
+		return 1
+	fi
+
+	# 同一 BSSID 只留一条
+	awk -F'\t' '!seen[$4]++' "$tmp" >"$tmp.u" 2>/dev/null && mv "$tmp.u" "$tmp"
 
 	echo '{"results":['
 	while IFS="$TAB" read -r sig ch freq bssid ssid sec; do
 		[ -n "$ssid" ] || continue
 		[ $first = 1 ] && first=0 || echo ','
-		printf '{"ssid":"%s","bssid":"%s","signal":%s,"channel":"%s","band":"%s"}' \
+		printf '{"ssid":"%s","bssid":"%s","signal":%s,"channel":"%s","band":"%s","secure":%s}' \
 			"$(wisp_esc2 "$ssid")" "$(wisp_esc2 "$bssid")" "${sig:-0}" \
-			"$(wisp_esc2 "$ch")" "$(wisp_band_of "$ch" "${freq:-0}")"
-	done <"$WISP_RUN/wisp-multi.scan.tsv"
+			"$(wisp_esc2 "$ch")" "$(wisp_band_of "$ch" "${freq:-0}")" \
+			"$( [ "$sec" = "true" ] && echo true || echo false )"
+	done <"$tmp"
 	echo ']}'
+	rm -f "$tmp"
 }
 
 cmd_status() {
@@ -106,7 +141,7 @@ EOF
 
 case "$1" in
 	status)		cmd_status ;;
-	scan)		cmd_scan ;;
+	scan)		cmd_scan "$2" ;;
 	profiles)	cmd_profiles ;;
 	switch)		cmd_switch "$2" ;;
 	poke)		: >"$WISP_POKE"; echo '{"ok":true}' ;;
